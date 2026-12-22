@@ -3,7 +3,6 @@ name: Build and release
 on:
   push:
     tags: ["v*"]
-    branches: ["arena/058331f3-nowplaying"] # temporary
   workflow_dispatch:
 
 permissions:
