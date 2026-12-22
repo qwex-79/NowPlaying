@@ -1,0 +1,11 @@
+pypresence==4.6.2
+pystray>=0.19.5,<0.20
+Pillow>=10.0,<13
+winrt-runtime==4.2.1
+winrt-Windows.Foundation==4!10.0.28000.3231
+winrt-Windows.Foundation.Collections==4!10.0.28000.3231
+winrt-Windows.Media==4!10.0.28000.3231
+winrt-Windows.Storage.Streams==4!10.0.28000.3231
+winrt-Windows.Media.Control==4!10.0.28000.3231
+requests>=2.31,<3
+PySide6>=6.8,<7
