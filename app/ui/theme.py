@@ -6,6 +6,7 @@ GAP = 12  # between cards and between badges
 SMALL_GAP = 8  # between the controls of one card
 CARD_RADIUS = 16
 CONTROL_RADIUS = 12
+WINDOW_RADIUS = 8  # the window's own corners, as native Windows 11 windows
 
 ACCENT = "#59DDF2"
 STATE_COLORS = {"ok": "#6CF0C2", "pending": "#8CC8FF", "neutral": "#A6B6CA", "error": "#FF8A9A"}

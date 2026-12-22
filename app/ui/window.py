@@ -6,7 +6,7 @@ import time
 from typing import Any
 
 import pystray
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QEvent, Qt, QTimer
 from PySide6.QtWidgets import QApplication, QLineEdit, QMainWindow
 
 from app.core.monitor import monitor_worker
@@ -82,13 +82,18 @@ class App(QMainWindow):
 
     def showEvent(self, event):  # noqa: N802 - Qt override
         super().showEvent(event)
-        if not self.backdrop_enabled:
-            self.backdrop_enabled = apply_system_acrylic(int(self.winId()))
-            if self.backdrop_enabled:
-                self.setProperty("backdrop", "acrylic")
-            else:
-                self.setProperty("backdrop", "fallback")
-            self.centralWidget().update()
+        self._update_backdrop()
+        QTimer.singleShot(0, self._update_backdrop)  # putting the window on the screen may reset it
+
+    def changeEvent(self, event):  # noqa: N802 - Qt override
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.ActivationChange:
+            self._update_backdrop()
+
+    def _update_backdrop(self) -> None:
+        self.backdrop_enabled = apply_system_acrylic(int(self.winId()))
+        self.setProperty("backdrop", "acrylic" if self.backdrop_enabled else "fallback")
+        self.centralWidget().update()
 
     def _build_ui(self) -> None:
         build_main_layout(self)
