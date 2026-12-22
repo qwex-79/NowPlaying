@@ -2,6 +2,7 @@
 from __future__ import annotations
 import argparse, sys
 from PySide6.QtWidgets import QApplication
+from app.infrastructure.single_instance import SingleInstance
 from app.ui.window import App
 from app.version import __version__
 
@@ -11,10 +12,14 @@ def main() -> None:
     args = parser.parse_args()
     if sys.platform != "win32":
         raise SystemExit("Эта программа предназначена для Windows 10/11.")
+    instance = SingleInstance()
+    if not instance.is_first:
+        if not args.minimized: instance.request_show()
+        raise SystemExit("NowPlaying уже запущен. Для диагностики сначала закройте его через меню в трее.")
     application = QApplication(sys.argv[:1])
     application.setApplicationName("NowPlaying")
     application.setApplicationVersion(__version__)
-    window = App(start_minimized=args.minimized)
+    window = App(start_minimized=args.minimized, instance=instance)
     if not args.minimized: window.show()
     raise SystemExit(application.exec())
 

@@ -1,0 +1,92 @@
+name: Build and release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pyinstaller==6.22.3
+      - name: Run unit and regression tests
+        run: python -m unittest discover -s tests -v
+      - name: Build NowPlaying.exe
+        run: pyinstaller --onefile --windowed --name NowPlaying main.py
+      - name: Check that NowPlaying.exe works
+        env:
+          NOWPLAYING_EXE: dist/NowPlaying.exe
+        run: python -m unittest tests.test_application.LaunchTests -v
+      - name: Save NowPlaying.exe
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/NowPlaying.exe
+          archive: false
+          if-no-files-found: error
+
+  release:
+    needs: build
+    # A manual run on a branch other than the default one only builds the exe.
+    if: github.ref_type == 'tag' || github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+      - name: Get NowPlaying.exe
+        uses: actions/download-artifact@v8
+        with:
+          name: NowPlaying.exe
+      - name: Publish the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(python3 -c "from app.version import __version__; print(__version__)")
+          tag="v$version"
+          commit=$(git rev-parse HEAD)
+
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "$tag" ]]; then
+            echo "::error::Тег $GITHUB_REF_NAME не совпадает с версией $version в app/version.py."
+            exit 1
+          fi
+
+          # For an annotated tag the last line is the commit it points to.
+          tagged=$(git ls-remote origin "refs/tags/$tag" "refs/tags/$tag^{}" | tail -n 1 | cut -f 1)
+          if [[ -n "$tagged" && "$tagged" != "$commit" ]]; then
+            echo "::error::Тег $tag уже стоит на другом коммите. Для нового релиза увеличьте версию в app/version.py."
+            exit 1
+          fi
+
+          # The release exists if it was created by hand together with the tag.
+          if gh release view "$tag" > /dev/null 2>&1; then
+            gh release upload "$tag" NowPlaying.exe --clobber
+            exit 0
+          fi
+
+          awk -v heading="## $version" '/^## / { inside = ($0 == heading); next } inside' CHANGELOG.md > notes.md
+          cat >> notes.md <<'EOF'
+
+          **Как запустить:** скачайте NowPlaying.exe и запустите. Python не нужен, Discord Desktop должен быть открыт.
+
+          Exe не подписан, поэтому Windows SmartScreen может показать предупреждение.
+          EOF
+          options=(--title "$tag" --notes-file notes.md)
+          if [[ -z "$tagged" ]]; then
+            options+=(--target "$commit") # the release creates the tag
+          fi
+          gh release create "$tag" NowPlaying.exe "${options[@]}"

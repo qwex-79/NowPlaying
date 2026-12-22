@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import queue
 import threading
+import time
 from typing import Any
 
 import pystray
@@ -9,6 +10,7 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QMainWindow, QWidget
 
 from app.core.monitor import monitor_worker
+from app.infrastructure.single_instance import SingleInstance
 from app.services.settings import load_config, save_config, set_autostart
 from app.services.discogs_service import validate_discogs_token
 from app.version import __version__
@@ -16,10 +18,12 @@ from app.ui.windows_backdrop import apply_system_acrylic
 from app.ui.window_layout import build_main_layout
 from app.ui.widgets import tray_image
 
+EXIT_TIMEOUT_SECONDS = 5.0
+
 
 class App(QMainWindow):
 
-    def __init__(self, start_minimized: bool = False):
+    def __init__(self, start_minimized: bool = False, instance: SingleInstance | None = None):
         super().__init__()
         self.setWindowTitle(f"NowPlaying {__version__}")
         self.setMinimumSize(590, 450)
@@ -36,7 +40,9 @@ class App(QMainWindow):
         self.worker_thread: threading.Thread | None = None
         self.runtime_config: dict[str, Any] | None = None
         self.tray: pystray.Icon | None = None
+        self.instance = instance
         self.closing = False
+        self.close_deadline = 0.0
         self._drag_pos = None
         self.backdrop_enabled = False
         self.discogs_test_running = False
@@ -158,6 +164,8 @@ class App(QMainWindow):
 
     def _save_discogs_token(self) -> bool:
         self.config_data = self._collect_config()
+        # Saving an empty field removes the token, even one that could not be decrypted.
+        self.config_data.pop("_discogs_token_dpapi_preserve", None)
         try:
             save_config(self.config_data)
         except (OSError, ValueError) as error:
@@ -165,7 +173,10 @@ class App(QMainWindow):
             return False
         if self.runtime_config is not None:
             self.runtime_config["discogs_token"] = self.config_data["discogs_token"]
-        self.set_status("Discogs token сохранён в зашифрованном виде")
+        self.set_status(
+            "Discogs token сохранён в зашифрованном виде"
+            if self.config_data["discogs_token"] else "Discogs token удалён"
+        )
         return True
 
     def _test_discogs_token(self) -> None:
@@ -256,6 +267,9 @@ class App(QMainWindow):
             self._finish_close_when_ready()
             return
 
+        if self.instance is not None and self.instance.show_requested():
+            self.actions.put("show")
+
         while True:
             try:
                 action = self.actions.get_nowait()
@@ -325,9 +339,9 @@ class App(QMainWindow):
             elif kind == "status":
                 self.set_status(values[0])
             elif kind == "fatal":
-                self.set_status(values[0])
-                self._set_service_state(self.diag_media, "Windows Media Session     Ошибка запуска", "error")
                 self.stop_monitoring()
+                self._set_service_state(self.diag_media, "Windows Media Session     Ошибка запуска", "error")
+                self.set_status(values[0])  # last, so that nothing replaces the reason
 
         if self.worker_thread is not None and not self.worker_thread.is_alive():
             self._set_monitor_visual_state("stopped")
@@ -360,6 +374,10 @@ class App(QMainWindow):
         if self.closing:
             return
         self.closing = True
+        self.close_deadline = time.monotonic() + EXIT_TIMEOUT_SECONDS
+        self.hide()
+        if self.instance is not None:
+            self.instance.release()
         if self.stop_event is not None:
             self.stop_event.set()
         if self.tray is not None:
@@ -370,7 +388,9 @@ class App(QMainWindow):
         self._finish_close_when_ready()
 
     def _finish_close_when_ready(self) -> None:
-        if self.worker_thread is not None and self.worker_thread.is_alive():
+        # The worker is a daemon thread: one that is stuck does not keep the application running.
+        still_working = self.worker_thread is not None and self.worker_thread.is_alive()
+        if still_working and time.monotonic() < self.close_deadline:
             QTimer.singleShot(100, self._finish_close_when_ready)
             return
         QApplication.quit()
