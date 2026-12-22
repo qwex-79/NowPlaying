@@ -77,28 +77,41 @@ class SingleInstanceTests(unittest.TestCase):
 
 @unittest.skipUnless(sys.platform == "win32" and os.environ.get("CI"), "starts the real program; CI only")
 class LaunchTests(unittest.TestCase):
+    """Start main.py or, while a release is being built, the finished NowPlaying.exe."""
+
     def test_program_starts_and_a_second_launch_leaves_one_copy(self) -> None:
+        exe = os.environ.get("NOWPLAYING_EXE")
+        program = [str(Path(exe).resolve())] if exe else [sys.executable, "main.py"]
         directory = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(directory.cleanup)
         environment = {**os.environ, "LOCALAPPDATA": directory.name, "PYTHONUTF8": "1"}
-        settings = Path(directory.name) / "NowPlaying" / "settings.json"
+        del environment["QT_QPA_PLATFORM"]  # a real window, unlike in the other tests
+        log = Path(directory.name) / "NowPlaying" / "now_playing.log"
 
-        first = subprocess.Popen([sys.executable, "main.py", "--minimized"], cwd=PROJECT_DIR, env=environment)
+        first = subprocess.Popen([*program, "--minimized"], cwd=PROJECT_DIR, env=environment)
         self.addCleanup(first.wait)
-        self.addCleanup(first.kill)
+        # With its children: the exe unpacks itself and runs as one.
+        self.addCleanup(
+            subprocess.run, ["taskkill", "/F", "/T", "/PID", str(first.pid)], capture_output=True
+        )
         deadline = time.monotonic() + 60
-        while not settings.exists():  # written once the window has been built
+        while not log.exists():  # monitoring has started and found no Discord
             self.assertIsNone(first.poll(), "the program has exited")
-            self.assertLess(time.monotonic(), deadline, "the program did not start in time")
+            self.assertLess(time.monotonic(), deadline, "monitoring did not start in time")
             time.sleep(0.1)
 
         second = subprocess.run(
-            [sys.executable, "main.py"], cwd=PROJECT_DIR, env=environment,
-            capture_output=True, encoding="utf-8", timeout=60,
+            program, cwd=PROJECT_DIR, env=environment, capture_output=True, encoding="utf-8", timeout=60
         )
-        self.assertIn("NowPlaying уже запущен", second.stderr)
-        time.sleep(2)  # long enough to start monitoring and to answer the second launch
+        self.assertEqual(second.returncode, 1, second.stderr)
+        if not exe:  # which has no console
+            self.assertIn("NowPlaying уже запущен", second.stderr)
+        time.sleep(2)  # long enough to read the media sessions and to answer the second launch
         self.assertIsNone(first.poll(), "the program has exited")
+        # Anything besides the missing Discord means that the program lacks something.
+        messages = log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(messages), 1, messages)
+        self.assertIn("DiscordNotFound", messages[0])
 
 
 @unittest.skipIf(WINDOW_UNAVAILABLE, WINDOW_UNAVAILABLE)

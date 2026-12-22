@@ -7,23 +7,36 @@ on:
 permissions:
   contents: read
 
-env:
-  PYTHONUTF8: "1"
-
 jobs:
-  lab:
-    runs-on: windows-latest
-    timeout-minutes: 25
+  # The real script and the real gh, but the token may only read and --verify-tag stops at the missing tag.
+  publish:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.11"
-      - run: |
-          python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt pyinstaller==6.22.3
-      - name: Build
-        run: pyinstaller --onefile --windowed --noupx --name NowPlaying main.py
-      - name: E2E
-        continue-on-error: true
-        run: python .github/lab/e2e.py dist/NowPlaying.exe
+      - shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sed -n '/name: Publish the release/,$p' .github/workflows/release.yml | sed '1,/run: |/d' | sed 's/^ \{10\}//' > publish.sh
+          sed -i 's/gh release create/gh release create --verify-tag/' publish.sh
+          echo test > NowPlaying.exe
+          code=0; bash --noprofile --norc -eo pipefail -x publish.sh > log.txt 2>&1 || code=$?
+          python3 - "$code" <<'PY'
+          import sys; sys.path.insert(0, ".github/lab"); from report import notice
+          notice("publish.sh", f"code {sys.argv[1]}\n" + open("log.txt", encoding="utf-8").read() + "\n--- notes.md\n" + open("notes.md", encoding="utf-8").read()[:600])
+          PY
+  # A release without tag_name cannot be created: 422 means that the token may create releases, 403 that it may not.
+  may-write:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo "::notice title=contents write #0::$(gh api -X POST "repos/$GITHUB_REPOSITORY/releases" -f name=test 2>&1 | tr '\n' ' ')"
+  may-read:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo "::notice title=contents read #0::$(gh api -X POST "repos/$GITHUB_REPOSITORY/releases" -f name=test 2>&1 | tr '\n' ' ')"
