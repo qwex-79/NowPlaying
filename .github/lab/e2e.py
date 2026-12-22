@@ -66,7 +66,24 @@ timer = QTimer(); timer.timeout.connect(pump); timer.start(20)
 
 
 def scenario() -> None:
-    from test_discord_presence import FakeDiscord
+    from test_discord_presence import FakeDiscord, _Connection
+
+    class SeveralInstances(FakeDiscord):
+        """Like Node.js in Discord, keep four pipe instances waiting: pypresence opens the pipe three times in a row."""
+        async def _listen(self):
+            from asyncio.windows_events import PipeServer
+            server = self.server = PipeServer(self.path)
+            def accept(done=None):
+                if done is not None and not done.cancelled() and done.exception() is None:
+                    pipe = done.result(); server._free_instances.discard(pipe)
+                    if server.closed(): pipe.close(); return
+                    self.loop._make_duplex_pipe_transport(pipe, _Connection(self), extra={"addr": self.path})
+                pipe = server._get_unconnected_pipe()
+                if pipe is None: return
+                try: self.loop._proactor.accept_pipe(pipe).add_done_callback(accept)
+                except OSError: pipe.close(); self.loop.call_soon(accept)
+            for _ in range(4): accept()
+
     controls = []
     def create():
         c = controls_for(int(window.winId()))
@@ -95,7 +112,7 @@ def scenario() -> None:
     on_main(begin)
     began = time.monotonic()
 
-    discord = FakeDiscord(); discord.path = r"\\.\pipe\discord-ipc-0"
+    discord = SeveralInstances(); discord.path = r"\\.\pipe\discord-ipc-0"
 
     def collect(seconds, until=None):
         got, deadline = [], time.monotonic() + seconds
@@ -115,6 +132,8 @@ def scenario() -> None:
     (DATA / "NowPlaying").mkdir(exist_ok=True)
     (DATA / "NowPlaying" / "settings.json").write_text('{"show_when_paused": true}', encoding="utf-8")
     with discord:
+        import pypresence.utils
+        say(f"pypresence из обычного Python находит канал: {pypresence.utils.get_ipc_path()}")
         first = subprocess.Popen([EXE, "--minimized"], env=env)
         say("exe запущен")
         try:
