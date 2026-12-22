@@ -29,6 +29,8 @@ class ActivityType(IntEnum):
 
 
 class StatusDisplayType(IntEnum):
+    NAME = 0
+    STATE = 1
     DETAILS = 2
 
 
@@ -528,6 +530,67 @@ class CoverLookupTests(unittest.TestCase):
         self.assertEqual(payload["state"], "Bladee, Ecco2k")
         self.assertNotIn("large_text", payload)
         find_cover.assert_not_called()
+
+    def test_member_list_and_card_header_show_artist_instead_of_track(self) -> None:
+        control_module = types.ModuleType("winrt.windows.media.control")
+
+        class FakeManager:
+            @classmethod
+            async def request_async(cls):
+                return cls()
+
+        control_module.GlobalSystemMediaTransportControlsSessionManager = FakeManager
+        for name in ("winrt", "winrt.windows", "winrt.windows.media"):
+            sys.modules[name] = types.ModuleType(name)
+        sys.modules["winrt.windows.media.control"] = control_module
+
+        class FakeRPC:
+            def __init__(self):
+                self.updates = []
+            def update(self, **payload): self.updates.append(payload)
+            def clear(self): pass
+            def close(self): pass
+
+        def slow_cover_lookup(*_args, **_kwargs):
+            time.sleep(0.02)
+            return "https://img.example/cover.jpg"
+
+        for is_paused, card_state in ((False, "Alesana"), (True, "Пауза • Alesana")):
+            with self.subTest(is_paused=is_paused):
+                rpc = FakeRPC()
+                stop_event = threading.Event()
+                read_count = 0
+                track = MediaTrack(
+                    title="Congratulations, I Hate You", artist="Alesana", source="VK", app_id="vk",
+                    is_paused=is_paused, duration_seconds=242, position_seconds=36.0,
+                )
+
+                async def fake_read(*_args, **_kwargs):
+                    nonlocal read_count
+                    read_count += 1
+                    if len(rpc.updates) >= 2 or read_count >= 200:
+                        stop_event.set()
+                    return track
+
+                with patch.object(monitor_module, "read_current_media", side_effect=fake_read), patch.object(
+                    monitor_module, "_rpc_connect", return_value=rpc
+                ), patch.object(monitor_module, "find_cover", side_effect=slow_cover_lookup), patch.object(
+                    monitor_module, "log_message"
+                ), patch.object(monitor_module, "POLL_INTERVAL", 0.004), patch.object(
+                    monitor_module, "_rpc_thread_init", return_value=None
+                ):
+                    asyncio.run(monitor_module.monitor_loop(
+                        {"show_when_paused": True}, stop_event, queue.Queue()
+                    ))
+
+                # The first publish and the late cover update must read the same.
+                self.assertEqual(len(rpc.updates), 2)
+                for payload in rpc.updates:
+                    member_list_field = payload["status_display_type"].name.lower()
+                    self.assertEqual(payload[member_list_field], "Alesana")
+                    self.assertEqual(payload["name"], "Alesana")  # card header
+                    self.assertEqual(payload["details"], "Congratulations, I Hate You")
+                    self.assertEqual(payload["state"], card_state)
 
 
     def test_discogs_token_is_encrypted_in_settings_and_loaded(self) -> None:

@@ -40,6 +40,15 @@ def _rpc_close(client: Presence | None, clear: bool = False) -> None:
         pass
 
 
+def _status_display_type(is_paused: bool) -> StatusDisplayType:
+    """Choose the field Discord shows in the member list so it reads as the artist.
+
+    This setting does not affect the card header, which always shows ``name``.
+    On pause ``state`` is "Пауза • <artist>", so the list uses ``name`` instead.
+    """
+    return StatusDisplayType.NAME if is_paused else StatusDisplayType.STATE
+
+
 async def monitor_loop(config: dict[str, Any], stop_event: threading.Event, events: queue.Queue) -> None:
     """Poll Windows media sessions; run synchronous pypresence on its own thread."""
     from winrt.windows.media.control import GlobalSystemMediaTransportControlsSessionManager as MediaManager
@@ -201,8 +210,8 @@ async def monitor_loop(config: dict[str, Any], stop_event: threading.Event, even
 
                         payload: dict[str, Any] = {
                             "activity_type": ActivityType.LISTENING,
-                            "status_display_type": StatusDisplayType.DETAILS,
-                            "name": clip_text(track.title),
+                            "status_display_type": _status_display_type(track.is_paused),
+                            "name": clip_text(track.artist),
                             "details": clip_text(track.title),
                             "state": clip_text(state),
                         }
@@ -279,8 +288,8 @@ async def monitor_loop(config: dict[str, Any], stop_event: threading.Event, even
                     try:
                         cover_payload: dict[str, Any] = {
                             "activity_type": ActivityType.LISTENING,
-                            "status_display_type": StatusDisplayType.DETAILS,
-                            "name": clip_text(track.title),
+                            "status_display_type": _status_display_type(track.is_paused),
+                            "name": clip_text(track.artist),
                             "details": clip_text(track.title),
                             "state": clip_text(
                                 f"Пауза • {track.artist}" if track.is_paused else track.artist
