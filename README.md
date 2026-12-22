@@ -2,9 +2,23 @@
 
 NowPlaying — компактная Windows-утилита, которая читает активную медиасессию Windows и отображает её в Discord Rich Presence вместе с найденной обложкой. Это не музыкальный плеер: приложение не воспроизводит звук и не управляет воспроизведением.
 
-![Карточка активности в Discord](discord.png)
-
-![Окно NowPlaying](app.png)
+<table>
+  <tr>
+    <th width="50%">В Discord</th>
+    <th width="50%">Окно NowPlaying</th>
+  </tr>
+  <tr>
+    <td align="center">
+      <img src="docs/images/discord-card.png" alt="Карточка активности в Discord: «Слушает Counterparts», трек Whispers of Your Death, обложка и таймкод"><br>
+      <sub>Карточка активности</sub><br><br>
+      <img src="docs/images/discord-status.png" alt="Панель пользователя Discord со статусом Counterparts"><br>
+      <sub>Статус в панели пользователя</sub>
+    </td>
+    <td align="center">
+      <img src="docs/images/app.png" alt="Окно NowPlaying: мониторинг, состояние компонентов и настройки">
+    </td>
+  </tr>
+</table>
 
 **Первый публичный релиз:** `v1.0.0`.
 
@@ -117,6 +131,7 @@ app/
     widgets.py                # переиспользуемые визуальные компоненты
     theme.py                  # единая таблица стилей Qt
     windows_backdrop.py       # системный backdrop Windows
+docs/images/                  # скриншоты для README
 tests/                        # mock- и регрессионные тесты
 .github/workflows/tests.yml   # CI на Windows
 CHANGELOG.md                  # сведения о релизе
