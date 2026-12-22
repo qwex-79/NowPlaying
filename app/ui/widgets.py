@@ -14,7 +14,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QCheckBox, QFrame, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 
-from .theme import ACCENT, CARD_RADIUS, CONTROL_RADIUS, GAP, MARGIN, STATE_COLORS
+from .theme import ACCENT, CARD_RADIUS, CONTROL_RADIUS, GAP, MARGIN, STATE_COLORS, WINDOW_RADIUS
 
 
 def _color(name: str, alpha: float) -> QColor:
@@ -112,7 +112,10 @@ class AeroBackground(QWidget):
     def paintEvent(self, event):  # noqa: N802 - Qt override
         painter = _painter(self)
         if self.window().property("backdrop") == "acrylic":
-            corner = 0  # Acrylic fills the native window up to its corners
+            # DWM rounds the corners itself (see apply_system_acrylic) and clips the
+            # Acrylic with them; the tint still fills the whole window, for the cases
+            # where the system leaves the corners square.
+            corner = WINDOW_RADIUS
             painter.fillRect(self.rect(), self.ACRYLIC_TINT)
             shade = QColor(0, 0, 0, 4)
         else:
@@ -120,7 +123,7 @@ class AeroBackground(QWidget):
             self._paint_gradient(painter, _rounded(QRectF(self.rect()), corner))
             shade = QColor(0, 6, 20, 9)
         edge = _rounded(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), corner)
-        painter.strokePath(edge, QPen(_diagonal((0.0, _white(0.22)), (1.0, _white(0.10))), 1.0))
+        painter.strokePath(edge, QPen(_white(0.15), 1.0))
         self._paint_shadows(painter, shade)
 
     def _paint_gradient(self, painter: QPainter, shape: QPainterPath) -> None:

@@ -38,7 +38,7 @@ def _keep_frame_active(hwnd: int) -> None:
 
 
 def apply_system_acrylic(hwnd: int) -> bool:
-    """Put DWM Desktop Acrylic behind a native window; return whether it is there.
+    """Put DWM Desktop Acrylic behind a native window and round its corners; return whether the Acrylic is there.
 
     To be repeated when the window is shown or its focus changes: DWM may have lost the
     active frame, and the user may have turned the transparency effects on or off.
@@ -51,6 +51,27 @@ def apply_system_acrylic(hwnd: int) -> bool:
         set_attribute = dwmapi.DwmSetWindowAttribute
         set_attribute.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_uint]
         set_attribute.restype = ctypes.c_long
+
+        # DWMWA_WINDOW_CORNER_PREFERENCE=33: DWMWCP_ROUND=2 rounds the corners like a
+        # native Windows 11 window (8 DIP) and clips the Acrylic with them. The
+        # attribute exists only from build 22000; older Windows leaves the corners
+        # square (or, over the fallback gradient, painted round by the window itself).
+        corners = ctypes.c_int(2)
+        set_attribute(
+            ctypes.c_void_p(hwnd),
+            ctypes.c_uint(33),
+            ctypes.byref(corners),
+            ctypes.sizeof(corners),
+        )
+        # DWMWA_BORDER_COLOR=34: COLOR_NONE keeps DWM from drawing its own border line
+        # over the edge the window paints itself.
+        border_color = ctypes.c_uint(0xFFFFFFFE)
+        set_attribute(
+            ctypes.c_void_p(hwnd),
+            ctypes.c_uint(34),
+            ctypes.byref(border_color),
+            ctypes.sizeof(border_color),
+        )
 
         # DWMWA_SYSTEMBACKDROP_TYPE=38: DWMSBT_TRANSIENTWINDOW=3 (Desktop Acrylic), DWMSBT_NONE=1.
         backdrop_type = ctypes.c_int(3 if enabled else 1)
