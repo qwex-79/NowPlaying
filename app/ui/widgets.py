@@ -7,7 +7,7 @@ from __future__ import annotations
 import random
 
 from PIL import Image, ImageDraw
-from PySide6.QtCore import QEasingCurve, QEvent, QPointF, QRectF, QSize, Qt, QVariantAnimation
+from PySide6.QtCore import QEasingCurve, QPointF, QRectF, QSize, Qt, QVariantAnimation
 from PySide6.QtGui import (
     QBrush, QColor, QGradient, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient,
     QTransform,
@@ -90,52 +90,49 @@ def _paint_focus(painter: QPainter, widget: QWidget, shape: QPainterPath) -> Non
 
 
 class AeroBackground(QWidget):
-    """Deep gradient with soft lights: something for the glass above it to show.
+    """What the cards lie on.
 
-    Over the Windows 11 Acrylic the gradient is a veil, and the blurred desktop
-    adds its own colours to it.
+    Over the Windows 11 Acrylic it is only a thin neutral tint: the blurred desktop
+    and the windows below have to show through. Without Acrylic it is a deep gradient
+    with soft lights, so that the glass above it has something to show.
     """
 
+    ACRYLIC_TINT = QColor(16, 18, 24, 102)  # 40 %
     BASE = ((0.0, "#12213F"), (0.55, "#0D1B35"), (1.0, "#0A1429"))
     LIGHTS = (  # position and radius as shares of the window, colour, strength
         (0.94, -0.08, 0.80, "#2FA8E8", 0.40),
         (0.02, 1.00, 0.74, "#6A5CF0", 0.36),
         (0.66, 1.12, 0.50, "#22C3B0", 0.24),
     )
-    ACRYLIC_VEIL = 0.74
 
     def __init__(self):
         super().__init__()
         self._grain = _grain()
 
-    def event(self, event):
-        if event.type() in (QEvent.Type.WindowActivate, QEvent.Type.WindowDeactivate):
-            self.update()  # the veil depends on it
-        return super().event(event)
-
     def paintEvent(self, event):  # noqa: N802 - Qt override
         painter = _painter(self)
-        width, height = self.width(), self.height()
-        # Acrylic fills the native window up to its corners, so only the own background is round.
-        acrylic = self.window().property("backdrop") == "acrylic"
-        corner = 0 if acrylic else CARD_RADIUS
-        shape = _rounded(QRectF(self.rect()), corner)
+        if self.window().property("backdrop") == "acrylic":
+            corner = 0  # Acrylic fills the native window up to its corners
+            painter.fillRect(self.rect(), self.ACRYLIC_TINT)
+            shade = QColor(0, 0, 0, 4)
+        else:
+            corner = CARD_RADIUS
+            self._paint_gradient(painter, _rounded(QRectF(self.rect()), corner))
+            shade = QColor(0, 6, 20, 9)
+        edge = _rounded(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), corner)
+        painter.strokePath(edge, QPen(_diagonal((0.0, _white(0.22)), (1.0, _white(0.10))), 1.0))
+        self._paint_shadows(painter, shade)
 
-        # Windows blurs the desktop behind the active window only. Behind any other
-        # one it paints an even grey, which must not show through.
-        painter.setOpacity(self.ACRYLIC_VEIL if acrylic and self.isActiveWindow() else 1.0)
+    def _paint_gradient(self, painter: QPainter, shape: QPainterPath) -> None:
+        width, height = self.width(), self.height()
         painter.fillPath(shape, _diagonal(*((position, QColor(name)) for position, name in self.BASE)))
-        painter.setOpacity(1.0)
         for x, y, radius, name, strength in self.LIGHTS:
             painter.fillPath(shape, _glow(QPointF(width * x, height * y), width * radius, name, strength))
         grain = 1 / self.devicePixelRatioF()  # one physical pixel
         self._grain.setTransform(QTransform.fromScale(grain, grain))
         painter.fillPath(shape, self._grain)
-        edge = _rounded(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), corner)
-        painter.strokePath(edge, QPen(_diagonal((0.0, _white(0.22)), (1.0, _white(0.10))), 1.0))
-        self._paint_shadows(painter)
 
-    def _paint_shadows(self, painter: QPainter) -> None:
+    def _paint_shadows(self, painter: QPainter, shade: QColor) -> None:
         """Shade the background around the cards but not under them: glass would show it."""
         panels = self.findChildren(GlassPanel, options=Qt.FindChildOption.FindDirectChildrenOnly)
         cards = [QRectF(panel.geometry()) for panel in panels if panel.isVisible()]
@@ -147,7 +144,7 @@ class AeroBackground(QWidget):
         for card in cards:
             for spread in range(0, 16, 2):
                 blurred = card.adjusted(-spread, -spread, spread, spread).translated(0, 7)
-                painter.fillPath(_rounded(blurred, CARD_RADIUS + spread), QColor(0, 6, 20, 9))
+                painter.fillPath(_rounded(blurred, CARD_RADIUS + spread), shade)
 
 
 class GlassPanel(QFrame):
