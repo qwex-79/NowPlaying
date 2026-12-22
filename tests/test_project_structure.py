@@ -11,7 +11,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 class ProjectStructureTests(unittest.TestCase):
     def test_release_version_has_one_source_of_truth(self) -> None:
-        self.assertEqual(__version__, "1.1.0")
+        self.assertEqual(__version__, "1.1.5")
         self.assertTrue((PROJECT_ROOT / "app" / "version.py").is_file())
         self.assertFalse((PROJECT_ROOT / "VERSION").exists())
 
