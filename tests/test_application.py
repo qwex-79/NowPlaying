@@ -25,6 +25,8 @@ try:
     from PySide6.QtWidgets import QApplication
     from app.ui import window as window_module
 except Exception as error:  # pystray raises its own errors where there is no desktop
+    if os.environ.get("CI"):
+        raise  # everything is installed there, so a skipped test would only hide a failure
     WINDOW_UNAVAILABLE = f"the window cannot be created here: {error}"
 else:
     WINDOW_UNAVAILABLE = ""
@@ -48,7 +50,7 @@ class LogFileTests(unittest.TestCase):
         self.assertLess(sum(path.stat().st_size for path in self.path.parent.iterdir()), 2200)
         self.assertIn("запись 199\n", self.path.read_text(encoding="utf-8"))
 
-    def test_broken_character_in_a_title_does_not_stop_the_program(self) -> None:
+    def test_text_that_cannot_be_encoded_does_not_raise(self) -> None:
         logging_module.log_message("Song \ud83d")
         self.assertIn("Song ?", self.path.read_text(encoding="utf-8"))
 

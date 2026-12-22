@@ -27,7 +27,7 @@ def log_message(message: str) -> None:
         stamp = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S")
         with _log_lock:
             _set_aside_full_log()
-            # A player can cut a title in the middle of an emoji; that must not raise here.
+            # Text that cannot be encoded must not raise here.
             with LOG_PATH.open("a", encoding="utf-8", errors="replace") as log_file:
                 log_file.write(f"[{stamp}] {message}\n")
     except OSError:

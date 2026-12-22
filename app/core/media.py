@@ -24,12 +24,19 @@ async def _read_properties(session: Any) -> Any:
     return request.result()
 
 
+def _text(properties: Any, name: str) -> str:
+    """Read a text property without the half of an emoji that a player may leave when cutting it.
+
+    Such a half cannot be encoded, so the log and every cover catalogue would fail on it.
+    """
+    value = str(getattr(properties, name, "") or "")
+    return value.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "ignore").strip()
+
+
 def _artist_and_album(properties: Any, app_id: str) -> tuple[str, str]:
     """Return the artist and album without what some players add to the artist."""
-    artist = str(getattr(properties, "artist", "") or "").strip()
-    if not artist:
-        artist = str(getattr(properties, "album_artist", "") or "").strip()
-    album = str(getattr(properties, "album_title", "") or "").strip()
+    artist = _text(properties, "artist") or _text(properties, "album_artist")
+    album = _text(properties, "album_title")
     if not album and "applemusic" in app_id.casefold():
         # Apple Music for Windows sends "<artist> — <album>" as the artist and no album.
         artist, _, album = (part.strip() for part in artist.partition(" — "))
@@ -83,7 +90,7 @@ async def read_current_media(manager: Any, only_browsers: bool, show_when_paused
             log_message(f"Не удалось получить свойства медиасессии {app_id!r}: {error!r}")
             continue
 
-        title = str(getattr(properties, "title", "") or "").strip()
+        title = _text(properties, "title")
         if not title:
             continue
 

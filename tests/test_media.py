@@ -106,6 +106,10 @@ class ReadCurrentMediaTests(unittest.TestCase):
                 track = read_media(FakeSession(app_id, title="Song", artist=artist, album_title=album))
                 self.assertEqual((track.artist, track.album_title), expected)
 
+    def test_title_cut_in_the_middle_of_an_emoji_can_be_encoded(self) -> None:
+        track = read_media(FakeSession(title="Song \U0001f3b5 \ud83c", artist="Artist \ud83c"))
+        self.assertEqual((track.title, track.artist), ("Song \U0001f3b5", "Artist"))
+
     def test_frozen_player_does_not_hide_another_one(self) -> None:
         started = time.monotonic()
         with patch.object(media, "MEDIA_READ_TIMEOUT", 0.05):

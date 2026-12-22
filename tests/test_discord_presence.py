@@ -23,7 +23,7 @@ from dataclasses import replace
 from unittest.mock import patch
 
 
-def _installed_pypresence() -> types.ModuleType | None:
+def _installed_pypresence() -> types.ModuleType:
     """Return the real library even if test_cover_lookup.py has put its stub in place."""
     module = sys.modules.get("pypresence")
     if getattr(module, "__file__", None):
@@ -34,15 +34,16 @@ def _installed_pypresence() -> types.ModuleType | None:
     }
     try:
         return importlib.import_module("pypresence")
-    except ImportError:
-        return None
     finally:
         sys.modules.update(stubs)
 
 
-pypresence = _installed_pypresence()
-if pypresence is None:
-    raise unittest.SkipTest("pypresence is not installed")
+try:
+    pypresence = _installed_pypresence()
+except ImportError as error:
+    if os.environ.get("CI"):
+        raise  # everything is installed there, so a skipped test would only hide a failure
+    raise unittest.SkipTest(f"pypresence is not installed: {error}")
 
 from app.core import monitor
 from app.core.common import COVER_CACHE, MediaTrack
