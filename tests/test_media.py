@@ -7,6 +7,7 @@ import sys
 import time
 import types
 import unittest
+from datetime import datetime, timedelta, timezone
 from enum import IntEnum
 from pathlib import Path
 from unittest.mock import patch
@@ -27,6 +28,8 @@ class FakeSession:
         self.source_app_user_model_id = app_id
         self.frozen = frozen
         self.properties = types.SimpleNamespace(**properties)
+        self.status = PlaybackStatus.PLAYING
+        self.timeline = None
 
     async def try_get_media_properties_async(self):
         if self.frozen:
@@ -37,10 +40,18 @@ class FakeSession:
         return self.properties
 
     def get_playback_info(self):
-        return types.SimpleNamespace(playback_status=PlaybackStatus.PLAYING)
+        return types.SimpleNamespace(playback_status=self.status)
 
     def get_timeline_properties(self):
-        return None
+        return self.timeline
+
+
+def reported(position: int, ago: int, duration: int = 255) -> types.SimpleNamespace:
+    """Return a timeline the player reported ``ago`` seconds ago."""
+    return types.SimpleNamespace(
+        start_time=timedelta(0), end_time=timedelta(seconds=duration), position=timedelta(seconds=position),
+        last_updated_time=datetime.now(timezone.utc) - timedelta(seconds=ago),
+    )
 
 
 def read_media(*sessions: FakeSession) -> MediaTrack | None:
@@ -92,6 +103,31 @@ class DiscordTextTests(unittest.TestCase):
 
 
 class ReadCurrentMediaTests(unittest.TestCase):
+    def setUp(self) -> None:
+        patcher = patch.dict(media._last_seen_idle, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_age_of_the_report_is_added_to_the_position(self) -> None:
+        player = FakeSession(title="Song", artist="Artist")
+        player.timeline = reported(position=60, ago=100)
+        self.assertAlmostEqual(read_media(player).position_seconds, 160, delta=1)
+
+    def test_pause_is_not_counted_as_playing(self) -> None:
+        player = FakeSession(title="Song", artist="Artist")
+        player.timeline = reported(position=60, ago=180)
+        player.status = PlaybackStatus.PAUSED
+        self.assertIsNone(read_media(player))
+        player.status = PlaybackStatus.PLAYING  # and no new report yet
+        self.assertAlmostEqual(read_media(player).position_seconds, 60, delta=1)
+
+    def test_paused_session_does_not_affect_another_one_of_the_same_player(self) -> None:
+        playing = FakeSession(title="Song", artist="Artist")
+        playing.timeline = reported(position=60, ago=100)
+        paused = FakeSession(title="Other", artist="Artist")
+        paused.status = PlaybackStatus.PAUSED
+        self.assertAlmostEqual(read_media(playing, paused).position_seconds, 160, delta=1)
+
     def test_artist_is_cleared_of_what_players_add_to_it(self) -> None:
         apple_music = "AppleInc.AppleMusicWin_nzyj5cx40ttqa!App"
         for app_id, artist, album, expected in (

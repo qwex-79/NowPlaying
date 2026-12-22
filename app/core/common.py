@@ -71,8 +71,14 @@ def seconds_between(end_time: Any, start_time: Any) -> int:
         return 0
 
 
-def calculate_position(timeline: Any, is_playing: bool) -> tuple[int, float]:
-    """Return duration and estimated current position from GSMTC timeline data."""
+def calculate_position(
+    timeline: Any, is_playing: bool, last_seen_idle: datetime | None = None,
+) -> tuple[int, float]:
+    """Return duration and estimated current position from GSMTC timeline data.
+
+    The reported position is as old as the report, so its age is added. After a pause
+    the report can still be from before it; the pause itself must not count as playing.
+    """
     if timeline is None:
         return 0, 0.0
 
@@ -88,7 +94,10 @@ def calculate_position(timeline: Any, is_playing: bool) -> tuple[int, float]:
             if updated_at is not None:
                 if updated_at.tzinfo is None:
                     updated_at = updated_at.replace(tzinfo=timezone.utc)
-                elapsed = (datetime.now(timezone.utc) - updated_at.astimezone(timezone.utc)).total_seconds()
+                updated_at = updated_at.astimezone(timezone.utc)
+                if last_seen_idle is not None:
+                    updated_at = max(updated_at, last_seen_idle)
+                elapsed = (datetime.now(timezone.utc) - updated_at).total_seconds()
                 position += max(0.0, elapsed)
         except (AttributeError, TypeError, ValueError, OverflowError):
             pass

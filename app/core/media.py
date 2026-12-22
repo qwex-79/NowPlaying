@@ -1,11 +1,13 @@
 from __future__ import annotations
 import asyncio, re
+from datetime import datetime, timezone
 from typing import Any
 from .common import MediaTrack, BROWSER_HINTS, calculate_position, clean_track_title, is_browser
 from app.infrastructure.logging import log_message
 
 MEDIA_READ_TIMEOUT = 5.0
 YOUTUBE_TOPIC_RE = re.compile(r"\s+[-–—]\s+(?:topic|тема)$", re.IGNORECASE)
+_last_seen_idle: dict[str, datetime] = {}  # by app id
 
 
 async def _read_properties(session: Any) -> Any:
@@ -55,6 +57,7 @@ async def read_current_media(manager: Any, only_browsers: bool, show_when_paused
 
     playing_sessions: list[tuple[Any, str]] = []
     paused_sessions: list[tuple[Any, str]] = []
+    idle_apps: set[str] = set()
     playback_read_errors = 0
 
     for session in sessions:
@@ -73,8 +76,14 @@ async def read_current_media(manager: Any, only_browsers: bool, show_when_paused
 
         if status == PlaybackStatus.PLAYING:
             playing_sessions.append((session, app_id))
-        elif show_when_paused and status == PlaybackStatus.PAUSED:
-            paused_sessions.append((session, app_id))
+        else:
+            idle_apps.add(app_id)
+            if show_when_paused and status == PlaybackStatus.PAUSED:
+                paused_sessions.append((session, app_id))
+
+    # A player with several sessions is idle only when none of them is playing.
+    idle_apps.difference_update(app_id for _session, app_id in playing_sessions)
+    _last_seen_idle.update(dict.fromkeys(idle_apps, datetime.now(timezone.utc)))
 
     if playback_read_errors and not playing_sessions and not paused_sessions:
         raise RuntimeError("Не удалось надёжно прочитать состояние медиасессий Windows")
@@ -114,7 +123,7 @@ async def read_current_media(manager: Any, only_browsers: bool, show_when_paused
         except Exception:
             timeline = None
 
-        duration, position = calculate_position(timeline, is_playing)
+        duration, position = calculate_position(timeline, is_playing, _last_seen_idle.get(app_id))
         source = app_id.split("!", 1)[0].strip() or "Приложение Windows"
         source = source.replace(".exe", "")
 
