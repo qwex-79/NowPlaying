@@ -7,7 +7,7 @@ from typing import Any
 
 import pystray
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QMainWindow, QWidget
+from PySide6.QtWidgets import QApplication, QLineEdit, QMainWindow
 
 from app.core.monitor import monitor_worker
 from app.infrastructure.single_instance import SingleInstance
@@ -19,6 +19,20 @@ from app.ui.window_layout import build_main_layout
 from app.ui.widgets import tray_image
 
 EXIT_TIMEOUT_SECONDS = 5.0
+WINDOW_WIDTH = 560
+
+# Short texts and lights of the Discord RPC badge; the monitor's own message is its tooltip.
+RPC_BADGES = {
+    "connected": ("Подключён", "ok"),
+    "error": ("Недоступен", "error"),
+    "stopped": ("Неактивно", "neutral"),
+}
+# Messages of the monitor that only repeat the title and the badges, and what the footer says instead.
+FOOTER_TEXTS = {
+    "Мониторинг работает": "Всё работает",
+    "Discord подключён; мониторинг работает": "Ожидание музыки…",
+    "Остановлено": "Готово",
+}
 
 
 class App(QMainWindow):
@@ -26,8 +40,6 @@ class App(QMainWindow):
     def __init__(self, start_minimized: bool = False, instance: SingleInstance | None = None):
         super().__init__()
         self.setWindowTitle(f"NowPlaying {__version__}")
-        self.setMinimumSize(590, 450)
-        self.resize(660, 480)
         self.setWindowFlags(self.windowFlags() | Qt.WindowType.FramelessWindowHint)
         # Qt requires this attribute before the native window is shown. Combined
         # with DWM_SYSTEMBACKDROP_TYPE this exposes genuine system Acrylic on Win11.
@@ -76,45 +88,41 @@ class App(QMainWindow):
                 self.setProperty("backdrop", "acrylic")
             else:
                 self.setProperty("backdrop", "fallback")
-            self.style().unpolish(self)
-            self.style().polish(self)
+            self.centralWidget().update()
 
     def _build_ui(self) -> None:
         build_main_layout(self)
+        self._fit_to_content()
 
-    @staticmethod
-    def _refresh_style(widget: QWidget) -> None:
-        widget.style().unpolish(widget)
-        widget.style().polish(widget)
-        widget.update()
-
-    @classmethod
-    def _set_service_state(cls, label: QLabel, text: str, state: str) -> None:
-        label.setText(f"●  {text}")
-        label.setProperty("state", state)
-        cls._refresh_style(label)
+    def _fit_to_content(self) -> None:
+        """Take the height from the live layout: it depends on the fonts, the display scale and the texts."""
+        for widget in (self.discogs_panel, self.discogs_panel.parentWidget(), self.centralWidget()):
+            widget.layout().invalidate()
+            widget.layout().activate()
+        self.setFixedSize(WINDOW_WIDTH, self.centralWidget().layout().heightForWidth(WINDOW_WIDTH))
 
     def _set_monitor_visual_state(self, state: str) -> None:
         if state == "running":
-            self.monitor_button.setText("ОСТАНОВИТЬ МОНИТОРИНГ")
+            self.monitor_button.setText("Остановить мониторинг")
             self.monitor_button.setEnabled(True)
             self.monitor_button.setProperty("running", True)
             self.monitor_state.setText("Мониторинг включён")
         elif state == "stopping":
-            self.monitor_button.setText("ОСТАНАВЛИВАЕМ…")
+            self.monitor_button.setText("Останавливаю мониторинг…")
             self.monitor_button.setEnabled(False)
-            self.monitor_button.setProperty("running", True)
+            self.monitor_button.setProperty("running", False)
             self.monitor_state.setText("Останавливаю мониторинг…")
         else:
-            self.monitor_button.setText("ВКЛЮЧИТЬ МОНИТОРИНГ")
+            self.monitor_button.setText("Включить мониторинг")
             self.monitor_button.setEnabled(True)
             self.monitor_button.setProperty("running", False)
             self.monitor_state.setText("Мониторинг остановлен")
-        self._refresh_style(self.monitor_button)
+        self.monitor_button.update()
 
     def set_status(self, message: str) -> None:
         # The footer is operational status only. RPC has its own independent pill.
         self.footer_status.setText(message)
+        self._fit_to_content()
 
     def _collect_config(self) -> dict[str, Any]:
         config = {
@@ -129,38 +137,14 @@ class App(QMainWindow):
 
     def _toggle_discogs_panel(self, expanded: bool) -> None:
         self.discogs_panel.setVisible(expanded)
-        self.discogs_toggle.setText(
-            "DISCOGS API  ·  СКРЫТЬ  ▴" if expanded else "DISCOGS API  ·  НАСТРОИТЬ  ▾"
-        )
-
-        # The expanded panel contains a token row, a separate action row and
-        # a hint. A fixed 585px window was shorter than the real layout on
-        # common DPI/font settings, so Qt compressed the panel and controls
-        # visually collided. Size from the live layout instead of guessing.
-        central = self.centralWidget()
-        layout = central.layout() if central is not None else None
-        if layout is not None:
-            layout.invalidate()
-            layout.activate()
-            required_height = layout.sizeHint().height() + 4
-        else:
-            required_height = 585
-
-        if expanded:
-            required_height = max(585, required_height)
-            self.setMinimumHeight(required_height)
-            if self.height() < required_height:
-                self.resize(self.width(), required_height)
-        else:
-            self.setMinimumHeight(450)
-            self.resize(self.width(), 480)
+        self._fit_to_content()
 
     def _toggle_discogs_secret_visibility(self) -> None:
         visible = self.discogs_token_input.echoMode() == QLineEdit.EchoMode.Password
         self.discogs_token_input.setEchoMode(
             QLineEdit.EchoMode.Normal if visible else QLineEdit.EchoMode.Password
         )
-        self.discogs_show_button.setText("СКРЫТЬ" if visible else "ПОКАЗАТЬ")
+        self.discogs_show_button.setText("Скрыть" if visible else "Показать")
 
     def _save_discogs_token(self) -> bool:
         self.config_data = self._collect_config()
@@ -190,7 +174,7 @@ class App(QMainWindow):
             return
         self.discogs_test_running = True
         self.discogs_test_button.setEnabled(False)
-        self.discogs_test_button.setText("ПРОВЕРКА…")
+        self.discogs_test_button.setText("Проверка…")
         self.set_status("Проверяю авторизацию Discogs…")
         threading.Thread(
             target=self._discogs_test_worker,
@@ -260,7 +244,7 @@ class App(QMainWindow):
             return
         self.stop_event.set()
         self._set_monitor_visual_state("stopping")
-        self.set_status("Останавливаю мониторинг…")
+        self.set_status("Остановка служб…")
 
     def _poll_queues(self) -> None:
         if self.closing:
@@ -294,7 +278,7 @@ class App(QMainWindow):
                 success, detail = values
                 self.discogs_test_running = False
                 self.discogs_test_button.setEnabled(True)
-                self.discogs_test_button.setText("ПРОВЕРИТЬ ПОДКЛЮЧЕНИЕ")
+                self.discogs_test_button.setText("Проверить подключение")
                 if success:
                     self.discogs_hint.setText(f"Авторизация успешна. Аккаунт: {detail}")
                     self.set_status(f"Discogs API подключён: {detail}")
@@ -307,44 +291,36 @@ class App(QMainWindow):
                 # Track details are deliberately not shown in this control utility.
                 continue
             if kind == "source":
-                active = values[0] != "Источник: —"
-                self._set_service_state(
-                    self.diag_media,
-                    f"Windows Media Session     {'Сессия активна' if active else 'Нет активной сессии'}",
-                    "ok" if active else "neutral",
-                )
+                if values[0] == "Источник: —":
+                    self.media_pill.set_state("Нет музыки", "neutral", "Нет активной сессии")
+                    self.cover_pill.set_state("Ожидание", "neutral")
+                elif values[0].startswith("Источник: "):
+                    self.media_pill.set_state("Сессия активна", "ok", values[0])
             elif kind == "media_state":
-                self._set_service_state(
-                    self.diag_media,
-                    f"Windows Media Session     {values[1]}",
-                    values[0],
-                )
+                state, message = values
+                self.media_pill.set_state("Ошибка" if state == "error" else message, state, message)
             elif kind == "cover_state":
-                self._set_service_state(
-                    self.diag_cover,
-                    f"Получение обложек     {values[1]}",
-                    values[0],
-                )
+                state, message = values
+                self.cover_pill.set_state("Отправлена" if state == "ok" else message, state, message)
             elif kind == "cover":
-                self._set_service_state(self.diag_cover, "Получение обложек     Отправлена в Discord", "ok")
+                self.cover_pill.set_state("Отправлена", "ok", "Отправлена в Discord")
             elif kind == "rpc":
                 state, message = values
-                service_state = "ok" if state == "connected" else ("neutral" if state == "stopped" else "error")
-                self._set_service_state(self.diag_discord, f"Discord RPC     {message}", service_state)
-                pill_state = "ok" if state == "connected" else ("pending" if state == "stopped" else "error")
-                pill_text = "RPC ПОДКЛЮЧЁН" if state == "connected" else ("RPC ОСТАНОВЛЕН" if state == "stopped" else "RPC НЕДОСТУПЕН")
-                self.connection_pill.setText(f"●  {pill_text}")
-                self.connection_pill.setProperty("state", pill_state)
-                self._refresh_style(self.connection_pill)
+                self.connection_pill.set_state(*RPC_BADGES[state], message)
+                if state != "connected" and self.cover_pill.property("state") == "ok":
+                    self.cover_pill.set_state("Ожидание", "neutral")  # it is sent again after reconnecting
             elif kind == "status":
-                self.set_status(values[0])
+                self.set_status(FOOTER_TEXTS.get(values[0], values[0]))
             elif kind == "fatal":
                 self.stop_monitoring()
-                self._set_service_state(self.diag_media, "Windows Media Session     Ошибка запуска", "error")
+                self.media_pill.set_state("Ошибка запуска", "error", values[0])
                 self.set_status(values[0])  # last, so that nothing replaces the reason
 
         if self.worker_thread is not None and not self.worker_thread.is_alive():
             self._set_monitor_visual_state("stopped")
+            for badge in (self.media_pill, self.connection_pill, self.cover_pill):
+                if badge.property("state") != "error":  # the reason of a failed start stays
+                    badge.set_state("Неактивно", "neutral")
             self.worker_thread = None
             self.stop_event = None
             self.runtime_config = None
