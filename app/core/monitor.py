@@ -12,6 +12,10 @@ from app.infrastructure.logging import log_message
 from .covers import find_cover, _cover_cache_key
 from .media import read_current_media
 
+RPC_HANDSHAKE_TIMEOUT = 5.0
+TIMELINE_TOLERANCE_MS = 5000
+
+
 def _rpc_thread_init() -> None:
     """pypresence is synchronous and drives its own asyncio loop.
 
@@ -22,8 +26,34 @@ def _rpc_thread_init() -> None:
 
 def _rpc_connect() -> Presence:
     client = Presence(APP_ID)
-    client.connect()
+    try:
+        # Presence.connect() waits for Discord's greeting without a limit. A Discord
+        # that is still loading would block the monitor and even stopping it.
+        client.loop.run_until_complete(
+            asyncio.wait_for(client.handshake(), RPC_HANDSHAKE_TIMEOUT)
+        )
+    except Exception:
+        _rpc_close(client)
+        client.loop.close()  # close() above fails early when there was no connection at all
+        raise
     return client
+
+
+def _rpc_is_alive(client: Presence) -> bool:
+    """Notice that Discord has exited while there is nothing new to send.
+
+    pypresence reads only after it writes, so without this check a restarted
+    Discord would not get the current track until the next one started.
+    """
+    try:
+        # Discord sends nothing on its own: silence means it is there, b"" is the end.
+        return bool(client.loop.run_until_complete(
+            asyncio.wait_for(client.sock_reader.read(4096), 0.01)
+        ))
+    except asyncio.TimeoutError:
+        return True
+    except Exception:
+        return False
 
 
 def _rpc_close(client: Presence | None, clear: bool = False) -> None:
@@ -47,6 +77,47 @@ def _status_display_type(is_paused: bool) -> StatusDisplayType:
     On pause ``state`` is "Пауза • <artist>", so the list uses ``name`` instead.
     """
     return StatusDisplayType.NAME if is_paused else StatusDisplayType.STATE
+
+
+def _timeline_outdated(
+    shown: tuple[int, int] | None,
+    current: tuple[int, int] | None,
+    shown_for_ms: int,
+    cover_pending: bool,
+) -> bool:
+    """Compare the timeline shown in Discord with the one the player reports now.
+
+    A player can report a new title before its duration and position, so a track may
+    have been published without a timeline or with the length of the previous one.
+    """
+    if current is None:
+        return False
+    if shown is None:
+        return True
+    if abs(current[0] - shown[0]) > TIMELINE_TOLERANCE_MS:
+        return True  # the user has seeked
+    # A live stream gets longer simply because it goes on; that needs no update.
+    length_change = abs((current[1] - current[0]) - (shown[1] - shown[0]))
+    # The cover must arrive with the published timeline, so a new length waits for it.
+    return not cover_pending and length_change > TIMELINE_TOLERANCE_MS + shown_for_ms
+
+
+def _start_cover_lookup(*args: Any, **kwargs: Any) -> asyncio.Future[str | None]:
+    """Run find_cover on a daemon thread, so that stopping never waits for catalogues.
+
+    A miss takes over ten seconds, and asyncio.run() waits for to_thread() calls.
+    """
+    result: concurrent.futures.Future[str | None] = concurrent.futures.Future()
+    result.set_running_or_notify_cancel()
+
+    def run() -> None:
+        try:
+            result.set_result(find_cover(*args, **kwargs))
+        except Exception as error:
+            result.set_exception(error)
+
+    threading.Thread(target=run, name="CoverLookup", daemon=True).start()
+    return asyncio.wrap_future(result)
 
 
 async def monitor_loop(config: dict[str, Any], stop_event: threading.Event, events: queue.Queue) -> None:
@@ -87,14 +158,27 @@ async def monitor_loop(config: dict[str, Any], stop_event: threading.Event, even
         )
 
     rpc: Presence | None = None
+    last_rpc_error: str | None = None
     next_rpc_attempt = 0.0
     displayed_signature: tuple[str, str, str, str, bool] | None = None
     displayed_timestamps: tuple[int, int] | None = None
-    cover_task: asyncio.Task[str | None] | None = None
+    displayed_at_ms = 0
+    cover_task: asyncio.Future[str | None] | None = None
     cover_task_key: tuple[str, str, str] | None = None
     cover_task_discogs_token: str | None = None
     cover_attempted_key: tuple[str, str, str] | None = None
     last_discogs_token = str(config.get("discogs_token", ""))
+
+    async def drop_rpc() -> None:
+        """Forget a broken connection; reconnecting publishes the current track again."""
+        nonlocal rpc, displayed_signature, displayed_timestamps, next_rpc_attempt
+        await rpc_call(_rpc_close, rpc)
+        rpc = None
+        displayed_signature = None
+        displayed_timestamps = None
+        next_rpc_attempt = time.monotonic() + DISCORD_RETRY_INTERVAL
+        emit("rpc", "error", "Соединение Discord RPC потеряно")
+
     try:
         while not stop_event.is_set():
             now_monotonic = time.monotonic()
@@ -105,9 +189,15 @@ async def monitor_loop(config: dict[str, Any], stop_event: threading.Event, even
                     # A newly saved token must re-run lookup for the same track.
                     cover_attempted_key = None
 
+            if rpc is not None and not await rpc_call(_rpc_is_alive, rpc):
+                log_message("Discord закрыл соединение")
+                await drop_rpc()
+                set_status("Discord закрыл соединение; переподключаюсь…")
+
             if rpc is None and now_monotonic >= next_rpc_attempt:
                 try:
                     rpc = await rpc_call(_rpc_connect)
+                    last_rpc_error = None
                     displayed_signature = None
                     displayed_timestamps = None
                     emit("rpc", "connected", "Discord RPC подключён")
@@ -123,7 +213,9 @@ async def monitor_loop(config: dict[str, Any], stop_event: threading.Event, even
                         f"Discord RPC: нет подключения ({error_name}){detail_suffix}. "
                         "Проверьте Discord Desktop; повтор через 6 сек."
                     )
-                    log_message(f"Ошибка подключения Discord RPC: {error!r}")
+                    if repr(error) != last_rpc_error:  # not every 6 seconds while Discord is closed
+                        last_rpc_error = repr(error)
+                        log_message(f"Ошибка подключения Discord RPC: {error!r}")
 
             media_read_failed = False
             try:
@@ -170,12 +262,7 @@ async def monitor_loop(config: dict[str, Any], stop_event: threading.Event, even
                         displayed_timestamps = None
                     except Exception as error:
                         log_message(f"Ошибка очистки Discord presence: {error!r}")
-                        try:
-                            await rpc_call(_rpc_close, rpc, False)
-                        except Exception:
-                            pass
-                        rpc = None
-                        next_rpc_attempt = time.monotonic() + DISCORD_RETRY_INTERVAL
+                        await drop_rpc()
                 if rpc is not None:
                     set_status("Discord подключён; мониторинг работает")
             else:
@@ -191,19 +278,18 @@ async def monitor_loop(config: dict[str, Any], stop_event: threading.Event, even
                 signature = track.signature
                 if rpc is not None:
                     now_ms = int(time.time() * 1000)
-                    start_ms: int | None = None
-                    end_ms: int | None = None
+                    timestamps: tuple[int, int] | None = None
                     if track.duration_seconds > 0 and not track.is_paused:
                         start_ms = max(0, now_ms - int(track.position_seconds * 1000))
-                        end_ms = start_ms + track.duration_seconds * 1000
+                        timestamps = (start_ms, start_ms + track.duration_seconds * 1000)
 
-                    seeked = (
-                        displayed_signature == signature
-                        and start_ms is not None
-                        and displayed_timestamps is not None
-                        and abs(start_ms - displayed_timestamps[0]) > 5000
-                    )
-                    if displayed_signature != signature or seeked:
+                    cover_key = _cover_cache_key(track.artist, track.title, track.album_title)
+                    if displayed_signature != signature or _timeline_outdated(
+                        displayed_timestamps,
+                        timestamps,
+                        shown_for_ms=now_ms - displayed_at_ms,
+                        cover_pending=cover_task is not None and cover_task_key == cover_key,
+                    ):
                         state = track.artist
                         if track.is_paused:
                             state = f"Пауза • {state}"
@@ -215,32 +301,24 @@ async def monitor_loop(config: dict[str, Any], stop_event: threading.Event, even
                             "details": clip_text(track.title),
                             "state": clip_text(state),
                         }
-                        cover_url = COVER_CACHE.get(
-                            _cover_cache_key(track.artist, track.title, track.album_title)
-                        )
+                        cover_url = COVER_CACHE.get(cover_key)
                         if cover_url:
                             payload["large_image"] = cover_url
-                        if start_ms is not None and end_ms is not None:
-                            payload["start"] = start_ms
-                            payload["end"] = end_ms
+                        if timestamps is not None:
+                            payload["start"], payload["end"] = timestamps
 
                         try:
                             # Publish immediately; cover lookup must not delay a new track.
                             await rpc_call(rpc.update, **payload)
                             displayed_signature = signature
-                            displayed_timestamps = (start_ms, end_ms) if end_ms is not None else None
+                            displayed_timestamps = timestamps
+                            displayed_at_ms = now_ms
+                            if cover_url:
+                                emit("cover_state", "ok", "Найдена и отправлена")
                             set_status("Трек отправлен в Discord")
                         except Exception as error:
                             log_message(f"Ошибка обновления Discord presence: {error!r}")
-                            try:
-                                await rpc_call(_rpc_close, rpc, False)
-                            except Exception:
-                                pass
-                            rpc = None
-                            emit("rpc", "error", "Соединение Discord RPC потеряно")
-                            displayed_signature = None
-                            displayed_timestamps = None
-                            next_rpc_attempt = time.monotonic() + DISCORD_RETRY_INTERVAL
+                            await drop_rpc()
                             set_status(
                                 f"Ошибка отправки Discord RPC: {type(error).__name__}: "
                                 f"{' '.join(str(error).split())[:100]}"
@@ -313,15 +391,7 @@ async def monitor_loop(config: dict[str, Any], stop_event: threading.Event, even
                         set_status("Обложка найдена и отправлена в Discord")
                     except Exception as error:
                         log_message(f"Ошибка отправки обложки в Discord: {error!r}")
-                        try:
-                            await rpc_call(_rpc_close, rpc, False)
-                        except Exception:
-                            pass
-                        rpc = None
-                        emit("rpc", "error", "Соединение Discord RPC потеряно")
-                        displayed_signature = None
-                        displayed_timestamps = None
-                        next_rpc_attempt = time.monotonic() + DISCORD_RETRY_INTERVAL
+                        await drop_rpc()
                         set_status(f"Ошибка отправки обложки: {type(error).__name__}")
 
             # At most one lookup runs at a time. If the user changes tracks while
@@ -337,15 +407,12 @@ async def monitor_loop(config: dict[str, Any], stop_event: threading.Event, even
                     cover_attempted_key = cover_key
                     cover_task_key = cover_key
                     cover_task_discogs_token = str(config.get("discogs_token", ""))
-                    cover_task = asyncio.create_task(
-                        asyncio.to_thread(
-                            find_cover,
-                            track.artist,
-                            track.title,
-                            album_title=track.album_title,
-                            duration_seconds=track.duration_seconds,
-                            discogs_token=cover_task_discogs_token,
-                        )
+                    cover_task = _start_cover_lookup(
+                        track.artist,
+                        track.title,
+                        album_title=track.album_title,
+                        duration_seconds=track.duration_seconds,
+                        discogs_token=cover_task_discogs_token,
                     )
                     emit("cover_state", "pending", "Поиск…")
                     log_message(

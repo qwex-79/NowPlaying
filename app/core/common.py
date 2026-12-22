@@ -11,7 +11,8 @@ from app.version import __version__
 APP_ID = "1584645113928229088"
 POLL_INTERVAL = 2.0
 DISCORD_RETRY_INTERVAL = 6.0
-TRACK_NUMBER_RE = re.compile(r"^\s*(?:0\d(?:\s*[.)_\-–—]\s*|\s+)|\d{1,3}(?:\s*[.)_]\s*|\s+[-–—]\s+))")
+# A digit right after the separator means a number like "7.62", not a track number.
+TRACK_NUMBER_RE = re.compile(r"^\s*(?:0\d(?:\s*[.)_\-–—]\s*|\s+)|\d{1,3}(?:\s*[.)_](?!\d)\s*|\s+[-–—]\s+))")
 HTTP_HEADERS = {"User-Agent": f"NowPlaying/{__version__} (Windows desktop utility; Discord Rich Presence cover lookup)"}
 COVER_CACHE: dict[tuple[str, str, str], str] = {}
 BROWSER_HINTS = (
@@ -40,14 +41,20 @@ class MediaTrack:
 
 
 def clip_text(value: str, limit: int = 128) -> str:
-    value = " ".join(str(value or "").split())
-    if not value:
-        return "♪"
-    return value if len(value) <= limit else value[: limit - 1].rstrip() + "…"
+    """Fit text into the 2-128 characters Discord accepts.
+
+    Discord rejects the whole activity otherwise. It counts UTF-16 units, so an
+    emoji takes two characters. A single-character name gets an invisible second one.
+    """
+    value = " ".join(str(value or "").split()) or "♪"
+    units = value.encode("utf-16-le", "surrogatepass")
+    if len(units) > limit * 2:
+        return units[: (limit - 1) * 2].decode("utf-16-le", "ignore").rstrip() + "…"
+    return value + "\u200b" if len(units) == 2 else value
 
 
 def clean_track_title(title: str) -> str:
-    """Remove common leading album track numbers without damaging titles like 7 Rings."""
+    """Remove common leading album track numbers without damaging titles like 7 Rings or 7.62."""
     cleaned = TRACK_NUMBER_RE.sub("", title).strip()
     return cleaned or title.strip()
 

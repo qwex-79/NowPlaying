@@ -72,12 +72,16 @@ class CoverLookupTests(unittest.TestCase):
         itunes_provider.ITUNES_MIN_INTERVAL_SECONDS = 0.0
         self.yandex_patcher = patch.object(covers_module, "_yandex_music_cover", return_value=None)
         self.yandex_patcher.start()
+        # The fake RPC clients below have no pipe; test_discord_connection.py uses a real one.
+        self.alive_patcher = patch.object(monitor_module, "_rpc_is_alive", return_value=True)
+        self.alive_patcher.start()
 
     def tearDown(self) -> None:
         covers_module.COVER_CACHE.clear()
         covers_module._cache_loaded = False
         covers_module._provider_cooldowns.clear()
         self.yandex_patcher.stop()
+        self.alive_patcher.stop()
         self.temp_dir.cleanup()
 
     def test_itunes_requires_exact_artist_and_track_match(self) -> None:
